@@ -17,11 +17,11 @@ flowchart LR
 | [tolelog-web](https://github.com/tolelom/tolelog-web) | 웹 프론트엔드, 공개 페이지 미리 렌더링 |
 | tolelog-api(이 저장소) | REST API, 인증, 이미지 업로드, RSS, 사이트맵 |
 
-tolelog-web은 빌드할 때 이 서버의 `/sitemap.xml`을 읽어 미리 렌더링할 공개 경로를 정합니다.
+tolelog-web은 빌드할 때 이 서버의 `/sitemap.xml`을 읽어 미리 렌더링할 공개 경로를 정한다.
 
 ## 코드 지도
 
-요청은 handler → service 인터페이스 → GORM 순서로 흐릅니다. `internal/router`가 service를 만들어 handler에 넣습니다.
+요청은 handler → service 인터페이스 → GORM 순서로 흐른다. `internal/router`가 service를 만들어 handler에 넣는다.
 
 | 경로 | 책임 |
 |---|---|
@@ -39,12 +39,12 @@ tolelog-web은 빌드할 때 이 서버의 `/sitemap.xml`을 읽어 미리 렌�
 | `internal/markdown`, `internal/permalink` | 마크다운 발췌, 사이트 주소·슬러그·글 경로 |
 | `internal/observability` | Sentry 오류 보고(`SENTRY_DSN`이 없으면 slog 로그만) |
 | `internal/testutil` | 테스트용 인메모리 SQLite와 픽스처 |
-| `docs` | Swagger 문서(swag 생성, 직접 고치지 않음) |
+| `docs` | Swagger 문서(swag 생성, 직접 고치지 않는다) |
 
-`/health`, `/health/ready`, `/feed`, `/sitemap.xml`은 `/api/v1` 밖에 있어 Swagger에 싣지 않습니다.
+`/health`, `/health/ready`, `/feed`, `/sitemap.xml`은 `/api/v1` 밖에 있어 Swagger에 싣지 않는다.
 
 ## 지켜야 할 규칙
 
-- 글 공개 범위는 `internal/model/post.go`의 `VisibleTo`(상세)와 `PublicPosts`(목록)가 정하고, 두 함수는 같은 기준(공개 발행 글은 누구나, 나머지는 작성자만)을 유지합니다.
-- GORM `DB.Save`를 쓰지 않습니다. 바꿀 칸만 `Updates`·`Update`·`UpdateColumn`으로, 새 행은 `Create`로 씁니다. `golangci-lint`의 forbidigo 규칙이 막습니다.
-- 글 경로와 슬러그는 `internal/permalink`가 만들고, tolelog-web의 `src/features/posts/slug.ts`와 같은 결과를 내야 합니다.
+- 글 공개 범위는 `internal/model/post.go`의 `VisibleTo`(상세)와 `PublicPosts`(목록)가 정하고, 두 함수는 같은 기준(공개 발행 글은 누구나, 나머지는 작성자만)을 유지한다.
+- GORM `DB.Save`를 쓰지 않는다. 바꿀 칸만 `Updates`·`Update`·`UpdateColumn`으로, 새 행은 `Create`로 쓴다. `golangci-lint`의 forbidigo 규칙이 이를 막는다.
+- 글 경로와 슬러그는 `internal/permalink`가 만들고, tolelog-web의 `src/features/posts/slug.ts`와 같은 결과를 내야 한다.
