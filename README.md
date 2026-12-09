@@ -41,9 +41,9 @@ go run ./cmd/server
 
 | 문서 | 내용 |
 |---|---|
-| `ARCHITECTURE.md` | 시스템 구성, 패키지 구성과 지켜야 할 규칙 |
-| `docs/swagger.json` | API 계약(Swagger 2.0, swag 생성) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 시스템 구성, 패키지 구성과 지켜야 할 규칙 |
+| [docs/swagger.json](docs/swagger.json) | API 계약(Swagger 2.0, swag 생성) |
 
 ## 기여
 
-개발 명령, API 계약 변경 절차, 배포 흐름은 `CONTRIBUTING.md`에 있습니다.
+개발 명령, API 계약 변경 절차, 배포 흐름은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다.
