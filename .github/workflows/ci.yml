@@ -66,7 +66,7 @@ jobs:
 
       - name: PR에 커버리지 코멘트
         if: github.event_name == 'pull_request'
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           header: backend-coverage
           path: coverage-summary.md
