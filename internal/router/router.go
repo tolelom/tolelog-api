@@ -58,6 +58,24 @@ func AppConfig(cfg *config.Config) fiber.Config {
 }
 
 func Setup(app *fiber.App, cfg *config.Config) {
+	useMiddleware(app, cfg)
+	app.Static("/uploads", "./uploads")
+
+	h := newHandlers(cfg)
+	g := newGuards(cfg)
+	registerRootRoutes(app, cfg, h)
+
+	api := app.Group("/api/v1")
+	registerAuthRoutes(api.Group("/auth"), h, g)
+	api.Post("/upload", g.uploadLimit, g.requireAuth, h.image.Upload)
+	api.Get("/drafts", g.requireAuth, h.post.GetDrafts)
+	api.Get("/tags", g.readLimit, h.tag.GetTags)
+	registerPostRoutes(api.Group("/posts"), h, g)
+	registerSeriesRoutes(api.Group("/series"), h, g)
+	registerUserRoutes(api.Group("/users"), h, g)
+}
+
+func useMiddleware(app *fiber.App, cfg *config.Config) {
 	// 다른 미들웨어의 panic 도 잡도록 맨 먼저 건다.
 	app.Use(middleware.PanicRecovery())
 
@@ -74,83 +92,111 @@ func Setup(app *fiber.App, cfg *config.Config) {
 	app.Use(middleware.SecurityHeaders())
 	app.Use(compress.New(compress.Config{Level: compress.LevelDefault}))
 	app.Use(middleware.RequestLogger())
+}
 
-	app.Static("/uploads", "./uploads")
+type handlers struct {
+	user    *user.Handler
+	post    *post.Handler
+	comment *comment.Handler
+	image   *image.Handler
+	series  *series.Handler
+	tag     *tag.Handler
+	feed    *feed.Handler
+	sitemap *sitemap.Handler
+}
 
+func newHandlers(cfg *config.Config) handlers {
 	postService := post.NewService(cfg.DB)
-	userHandler := user.NewHandler(user.NewAuthService(cfg.DB, cfg.JWTSecret), cfg.UploadDir)
-	postHandler := post.NewHandler(postService)
-	commentHandler := comment.NewHandler(comment.NewService(cfg.DB))
-	imageHandler := image.NewHandler(cfg.UploadDir)
-	seriesHandler := series.NewHandler(series.NewService(cfg.DB))
-	tagHandler := tag.NewHandler(tag.NewService(cfg.DB))
-	feedHandler := feed.NewHandler(postService)
-	sitemapHandler := sitemap.NewHandler(sitemap.NewRepository(cfg.DB))
+	return handlers{
+		user:    user.NewHandler(user.NewAuthService(cfg.DB, cfg.JWTSecret), cfg.UploadDir),
+		post:    post.NewHandler(postService),
+		comment: comment.NewHandler(comment.NewService(cfg.DB)),
+		image:   image.NewHandler(cfg.UploadDir),
+		series:  series.NewHandler(series.NewService(cfg.DB)),
+		tag:     tag.NewHandler(tag.NewService(cfg.DB)),
+		feed:    feed.NewHandler(postService),
+		sitemap: sitemap.NewHandler(sitemap.NewRepository(cfg.DB)),
+	}
+}
 
+// guards 는 경로 앞에 세우는 인증과 IP 별 요청 한도다. 같은 칸을 쓰는 경로는 한도를 함께 쓴다.
+type guards struct {
+	requireAuth  fiber.Handler
+	optionalAuth fiber.Handler
+
+	authLimit    fiber.Handler
+	searchLimit  fiber.Handler
+	uploadLimit  fiber.Handler
+	readLimit    fiber.Handler
+	commentLimit fiber.Handler
+}
+
+func newGuards(cfg *config.Config) guards {
+	return guards{
+		requireAuth:  middleware.AuthMiddleware(cfg),
+		optionalAuth: middleware.OptionalAuthMiddleware(cfg),
+
+		authLimit:    newRateLimiter(10, "요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),
+		searchLimit:  newRateLimiter(30, "검색 요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),
+		uploadLimit:  newRateLimiter(20, "업로드 요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),
+		readLimit:    newRateLimiter(60, "요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),
+		commentLimit: newRateLimiter(20, "댓글 요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),
+	}
+}
+
+func registerRootRoutes(app *fiber.App, cfg *config.Config, h handlers) {
 	// /api/v1 밖이라 Swagger(BasePath /api/v1) 에 싣지 않는다.
 	app.Get("/health", health)
 	app.Get("/health/ready", readiness(cfg.DB))
-	app.Get("/feed", feedHandler.Feed)
-	app.Get("/sitemap.xml", sitemapHandler.Sitemap)
+	app.Get("/feed", h.feed.Feed)
+	app.Get("/sitemap.xml", h.sitemap.Sitemap)
 
 	if cfg.Environment != "production" {
 		app.Get("/swagger/*", fiberSwagger.WrapHandler)
 	}
+}
 
-	requireAuth := middleware.AuthMiddleware(cfg)
-	optionalAuth := middleware.OptionalAuthMiddleware(cfg)
+func registerAuthRoutes(routes fiber.Router, h handlers, g guards) {
+	routes.Post("/login", g.authLimit, h.user.Login)
+	routes.Post("/register", g.authLimit, h.user.Register)
+	routes.Post("/refresh", g.authLimit, h.user.RefreshToken)
+	routes.Post("/logout", g.requireAuth, h.user.Logout)
+}
 
-	authLimiter := newRateLimiter(10, "요청이 너무 많습니다. 잠시 후 다시 시도해주세요.")
-	searchLimiter := newRateLimiter(30, "검색 요청이 너무 많습니다. 잠시 후 다시 시도해주세요.")
-	// /upload 와 /users/avatar 가 한도를 함께 쓴다.
-	uploadLimiter := newRateLimiter(20, "업로드 요청이 너무 많습니다. 잠시 후 다시 시도해주세요.")
-	readLimiter := newRateLimiter(60, "요청이 너무 많습니다. 잠시 후 다시 시도해주세요.")
-	commentLimiter := newRateLimiter(20, "댓글 요청이 너무 많습니다. 잠시 후 다시 시도해주세요.")
+func registerPostRoutes(routes fiber.Router, h handlers, g guards) {
+	routes.Get("", g.readLimit, h.post.GetPublicPosts)
+	routes.Get("/search", g.searchLimit, h.post.SearchPosts)
+	routes.Get("/:id", g.readLimit, g.optionalAuth, h.post.GetPost)
+	routes.Post("", g.requireAuth, h.post.CreatePost)
+	routes.Put("/:id", g.requireAuth, h.post.UpdatePost)
+	routes.Patch("/:id", g.requireAuth, h.post.UpdatePost)
+	routes.Delete("/:id", g.requireAuth, h.post.DeletePost)
+	routes.Post("/:id/like", g.requireAuth, h.post.ToggleLike)
+	routes.Get("/:id/like", g.readLimit, g.optionalAuth, h.post.GetLikeStatus)
+	routes.Get("/:id/comments", g.readLimit, g.optionalAuth, h.comment.GetComments)
+	routes.Post("/:id/comments", g.commentLimit, g.requireAuth, h.comment.CreateComment)
+	routes.Put("/:id/comments/:comment_id", g.commentLimit, g.requireAuth, h.comment.UpdateComment)
+	routes.Delete("/:id/comments/:comment_id", g.commentLimit, g.requireAuth, h.comment.DeleteComment)
+	routes.Get("/:id/series-nav", g.readLimit, g.optionalAuth, h.series.GetSeriesNavigation)
+}
 
-	api := app.Group("/api/v1")
+func registerSeriesRoutes(routes fiber.Router, h handlers, g guards) {
+	routes.Get("/:id", g.readLimit, g.optionalAuth, h.series.GetSeries)
+	routes.Post("", g.requireAuth, h.series.CreateSeries)
+	routes.Put("/:id", g.requireAuth, h.series.UpdateSeries)
+	routes.Delete("/:id", g.requireAuth, h.series.DeleteSeries)
+	routes.Post("/:id/posts", g.requireAuth, h.series.AddPostToSeries)
+	routes.Delete("/:id/posts/:post_id", g.requireAuth, h.series.RemovePostFromSeries)
+	routes.Put("/:id/reorder", g.requireAuth, h.series.ReorderPosts)
+}
 
-	auth := api.Group("/auth")
-	auth.Post("/login", authLimiter, userHandler.Login)
-	auth.Post("/register", authLimiter, userHandler.Register)
-	auth.Post("/refresh", authLimiter, userHandler.RefreshToken)
-	auth.Post("/logout", requireAuth, userHandler.Logout)
-
-	api.Post("/upload", uploadLimiter, requireAuth, imageHandler.Upload)
-	api.Get("/drafts", requireAuth, postHandler.GetDrafts)
-	api.Get("/tags", readLimiter, tagHandler.GetTags)
-
-	posts := api.Group("/posts")
-	posts.Get("", readLimiter, postHandler.GetPublicPosts)
-	posts.Get("/search", searchLimiter, postHandler.SearchPosts)
-	posts.Get("/:id", readLimiter, optionalAuth, postHandler.GetPost)
-	posts.Post("", requireAuth, postHandler.CreatePost)
-	posts.Put("/:id", requireAuth, postHandler.UpdatePost)
-	posts.Patch("/:id", requireAuth, postHandler.UpdatePost)
-	posts.Delete("/:id", requireAuth, postHandler.DeletePost)
-	posts.Post("/:id/like", requireAuth, postHandler.ToggleLike)
-	posts.Get("/:id/like", readLimiter, optionalAuth, postHandler.GetLikeStatus)
-	posts.Get("/:id/comments", readLimiter, optionalAuth, commentHandler.GetComments)
-	posts.Post("/:id/comments", commentLimiter, requireAuth, commentHandler.CreateComment)
-	posts.Put("/:id/comments/:comment_id", commentLimiter, requireAuth, commentHandler.UpdateComment)
-	posts.Delete("/:id/comments/:comment_id", commentLimiter, requireAuth, commentHandler.DeleteComment)
-	posts.Get("/:id/series-nav", readLimiter, optionalAuth, seriesHandler.GetSeriesNavigation)
-
-	seriesGroup := api.Group("/series")
-	seriesGroup.Get("/:id", readLimiter, optionalAuth, seriesHandler.GetSeries)
-	seriesGroup.Post("", requireAuth, seriesHandler.CreateSeries)
-	seriesGroup.Put("/:id", requireAuth, seriesHandler.UpdateSeries)
-	seriesGroup.Delete("/:id", requireAuth, seriesHandler.DeleteSeries)
-	seriesGroup.Post("/:id/posts", requireAuth, seriesHandler.AddPostToSeries)
-	seriesGroup.Delete("/:id/posts/:post_id", requireAuth, seriesHandler.RemovePostFromSeries)
-	seriesGroup.Put("/:id/reorder", requireAuth, seriesHandler.ReorderPosts)
-
-	users := api.Group("/users")
-	users.Delete("/me", requireAuth, userHandler.DeleteMe)
-	users.Put("/password", requireAuth, userHandler.ChangePassword)
-	users.Put("/avatar", uploadLimiter, requireAuth, userHandler.UploadAvatar)
-	users.Get("/:user_id", readLimiter, userHandler.GetProfile)
-	users.Get("/:user_id/series", readLimiter, optionalAuth, seriesHandler.GetUserSeries)
-	users.Get("/:user_id/posts", readLimiter, optionalAuth, postHandler.GetUserPosts)
+func registerUserRoutes(routes fiber.Router, h handlers, g guards) {
+	routes.Delete("/me", g.requireAuth, h.user.DeleteMe)
+	routes.Put("/password", g.requireAuth, h.user.ChangePassword)
+	routes.Put("/avatar", g.uploadLimit, g.requireAuth, h.user.UploadAvatar)
+	routes.Get("/:user_id", g.readLimit, h.user.GetProfile)
+	routes.Get("/:user_id/series", g.readLimit, g.optionalAuth, h.series.GetUserSeries)
+	routes.Get("/:user_id/posts", g.readLimit, g.optionalAuth, h.post.GetUserPosts)
 }
 
 // newRateLimiter allows maxPerMinute requests per client IP.
